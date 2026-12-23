@@ -3,7 +3,8 @@ TestLogin Module
 
 This module contains unit tests for the login functionality. It creates a mock event
 and context and calls the `handle` function to simulate login behavior. The tests ensure
-the correct response is returned for valid login credentials.
+the expected status code for valid and invalid credentials, bad bodies,
+unknown routes and unsupported methods.
 
 Classes:
     - EventContext: Creates a mock event containing the request details for the login process.
@@ -14,7 +15,7 @@ Usage:
     Use `TestLogin` to execute tests on the login handler and ensure proper behavior.
 """
 
-from unittest import TestCase
+from unittest import TestCase, mock
 import os
 import sys
 import json
@@ -100,25 +101,60 @@ class Context:
         self.aws_request_id = aws_request_id
 
 
+def login_event(body, method="POST", path="/user/login/"):
+    """Builds an API Gateway event for the login route."""
+    event = EventContext().event
+    event["httpMethod"] = method
+    event["path"] = event["resource"] = path
+    event["body"] = body if body is None or isinstance(body, str) else json.dumps(body)
+    return event
+
+
+@mock.patch.dict(
+    os.environ,
+    {"DEMO_USER_EMAIL": "test@gmail.com", "DEMO_USER_PASSWORD": "strongpassword"},
+)
 class TestLogin(TestCase):
-    """
-    TestLogin
+    """Tests the login route end to end through the Lambda handler."""
 
-    Contains unit tests for the login functionality. Tests that valid credentials
-    return a successful response.
-
-    Methods:
-        test_login: Tests the login functionality by invoking the Lambda handler
-                    with a mock event and context.
-    """
+    def call(self, event):
+        return handle(event, Context("from_integration_testcase"))
 
     @ignore_warnings
-    def test_login(self):
-        """
-        Tests the login process using the mock event and context.
-
-        Ensures that the Lambda handler returns a 200 status code for valid login credentials.
-        """
-        event = EventContext().event
-        response = handle(event, Context("from_integration_testcase"))
+    def test_login_succeeds_with_demo_credentials(self):
+        response = self.call(EventContext().event)
         self.assertEqual(response["statusCode"], 200)
+
+    def test_email_is_case_insensitive(self):
+        event = login_event({"email": "Test@Gmail.com", "password": "strongpassword"})
+        self.assertEqual(self.call(event)["statusCode"], 200)
+
+    def test_wrong_password_is_rejected(self):
+        event = login_event({"email": "test@gmail.com", "password": "wrong"})
+        self.assertEqual(self.call(event)["statusCode"], 403)
+
+    def test_other_email_with_right_password_is_rejected(self):
+        event = login_event({"email": "someone@else.com", "password": "strongpassword"})
+        self.assertEqual(self.call(event)["statusCode"], 403)
+
+    def test_missing_field_returns_422(self):
+        response = self.call(login_event({"email": "test@gmail.com"}))
+        self.assertEqual(response["statusCode"], 422)
+        self.assertIn("password", json.loads(response["body"])["errors"])
+
+    def test_empty_body_returns_400(self):
+        self.assertEqual(self.call(login_event(None))["statusCode"], 400)
+
+    def test_invalid_json_returns_400(self):
+        self.assertEqual(self.call(login_event("{not json"))["statusCode"], 400)
+
+    def test_unknown_route_returns_404(self):
+        event = login_event({}, path="/user/login/extra")
+        self.assertEqual(self.call(event)["statusCode"], 404)
+
+    def test_wrong_method_returns_405(self):
+        self.assertEqual(self.call(login_event({}, method="GET"))["statusCode"], 405)
+
+    @mock.patch.dict(os.environ, {"DEMO_USER_EMAIL": "", "DEMO_USER_PASSWORD": ""})
+    def test_login_fails_closed_without_demo_user(self):
+        self.assertEqual(self.call(EventContext().event)["statusCode"], 403)

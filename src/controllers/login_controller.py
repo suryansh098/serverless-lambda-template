@@ -2,7 +2,7 @@
 Login Controller Module
 
 This module handles the login process for incoming requests. It utilizes `LoginSchema` 
-to validate the login request data and performs basic authentication. If validation fails, 
+to validate the login request data and runs a demo credential check. If validation fails, 
 appropriate error responses are returned.
 
 Classes:
@@ -13,8 +13,10 @@ Usage:
     Call the `execute` method to process the login request and return the appropriate response.
 """
 
+import hmac
 import json
 import logging
+import os
 from marshmallow import ValidationError
 from utils.event_utils import EventUtils
 from src.models.login_schema import LoginSchema
@@ -32,7 +34,7 @@ class LoginController:
         body (dict): The parsed body of the event, containing login credentials.
 
     Methods:
-        _authenticate: Authenticates the user based on the provided email and password.
+        _authenticate: Demo credential check; replace with a real identity provider.
         execute: Validates the request body, attempts to authenticate the user, and returns a response.
     """
 
@@ -51,22 +53,29 @@ class LoginController:
         self.body = event_utils.get_body()
         self.pid = pid
 
-    def _authenticate(self):
+    def _authenticate(self, email: str, password: str) -> bool:
         """
-        Private method to authenticate the login credentials.
+        Demo only: checks the credentials against a single user configured through
+        the DEMO_USER_EMAIL and DEMO_USER_PASSWORD environment variables.
 
-        Checks if the provided email and password match the hardcoded credentials.
-        For now, the password is hardcoded as "strongpassword".
+        Replace this with a real identity provider (for example Amazon Cognito)
+        before using the template for anything beyond local experiments.
 
         Returns:
-            bool: True if authentication is successful, False otherwise.
+            bool: True if both email and password match, False otherwise.
         """
-        email = self.body["email"]
-        password = self.body["password"]
+        expected_email = os.environ.get("DEMO_USER_EMAIL")
+        expected_password = os.environ.get("DEMO_USER_PASSWORD")
+        if not expected_email or not expected_password:
+            logging.error("DEMO_USER_EMAIL and DEMO_USER_PASSWORD must be set")
+            return False
 
-        if email and password == "strongpassword":
-            return True
-        return False
+        # compare_digest takes the same time whether or not the values match
+        email_ok = hmac.compare_digest(
+            email.strip().lower().encode(), expected_email.strip().lower().encode()
+        )
+        password_ok = hmac.compare_digest(password.encode(), expected_password.encode())
+        return email_ok and password_ok
 
     def execute(self):
         """
@@ -80,17 +89,15 @@ class LoginController:
             dict: A dictionary containing the HTTP status code and response body.
         """
         try:
-            schema = LoginSchema()
-            schema.load(self.body)
+            credentials = LoginSchema().load(self.body)
         except ValidationError as ve:
-            logging.error(ve)
-            missing_keys = str(list(ve.normalized_messages().keys()))
+            logging.info("Login request failed validation: %s", list(ve.messages))
             return {
                 "statusCode": 422,
-                "body": json.dumps({"message": f"{missing_keys} are missing!"}),
+                "body": json.dumps({"message": "Invalid request", "errors": ve.messages}),
             }
 
-        if self._authenticate():
+        if self._authenticate(credentials["email"], credentials["password"]):
             return {
                 "statusCode": 200,
                 "body": json.dumps({"message": "Login successful!"}),

@@ -1,7 +1,7 @@
 service: serverless-lambda-template
 provider:
   name: aws
-  runtime: python3.8
+  runtime: python3.12
   region: ${self:custom.awsAccountRegion}
   iamRoleStatements:
     # SSM GetParameterByPath Access
@@ -44,10 +44,6 @@ functions:
       # if you are setting lambda as an HTTP API Gateway trigger
       - http:
           path: /user/login/
-          method: GET
-          cors: true
-      - http:
-          path: /user/signup/
           method: POST
           cors: true
 plugins:

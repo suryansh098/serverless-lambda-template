@@ -58,7 +58,6 @@ class EventUtils:
             ValueError: If the body is empty or not provided.
         """
         body = self.event.get("body", {})
-        logging.info("Received body - %s", body)
         if body:
             return json.loads(body)
         logging.error("Body was empty")

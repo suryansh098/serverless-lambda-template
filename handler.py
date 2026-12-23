@@ -32,12 +32,16 @@ def get_controller(resource: str, request_type: str):
         request_type (str): The HTTP method (e.g., GET, POST) used for the request.
 
     Returns:
-        str or None: The name of the controller class if a match is found, otherwise None.
+        tuple: (controller name or None, whether any route matched the resource).
     """
-    for key, value in ROUTES.items():
-        if re.match(key, resource):
-            return value[request_type]
-    return None
+    for pattern, methods in ROUTES.items():
+        if re.fullmatch(pattern, str(resource)):
+            return methods.get(request_type), True
+    return None, False
+
+
+def _error(status_code: int, message: str) -> dict:
+    return {"statusCode": status_code, "body": json.dumps({"message": message})}
 
 
 def handle(event: dict, context) -> dict:
@@ -51,48 +55,34 @@ def handle(event: dict, context) -> dict:
     Returns:
         dict: The response object, containing a status code and body.
     """
-    logging.info("Entered with event - %s", event)
-
-    # Initialize the EventUtils to help extract useful event data
     event_utils = EventUtils(event)
-
-    # Extract resource path and log it
-    resource = event_utils.get_resource()
-    logging.info("Resource: %s", resource)
-
-    # Extract the HTTP method and log it
-    request_type = event_utils.get_request_type()
-    logging.info("Request-type: %s", request_type)
-
-    # Retrieve the AWS request ID from the context object
     pid = context.aws_request_id
 
-    # Determine the correct controller for the given resource and request type
-    controller = get_controller(resource=resource, request_type=request_type)
-    logging.info("Controller - %s", controller)
+    try:
+        resource = event_utils.get_resource()
+        request_type = event_utils.get_request_type()
+    except ValueError:
+        return _error(400, "Malformed request")
 
-    response = {}
+    # Log the route only: the body can contain credentials
+    logging.info("%s %s pid=%s", request_type, resource, pid)
 
-    if controller:
-        # Dynamically import and instantiate the controller class
-        module = importlib.import_module(
-            "src.controllers." + controller.lower() + "_controller"
-        )
-        class_ = getattr(module, controller + "Controller")
-        instance = class_(event, pid)
+    controller, route_found = get_controller(resource=resource, request_type=request_type)
+    if not route_found:
+        return _error(404, "Resource not found!")
+    if not controller:
+        return _error(405, "Method not allowed")
 
-        # Execute the controller and store the response
-        response = instance.execute()
+    # Dynamically import and instantiate the controller class
+    module = importlib.import_module(
+        "src.controllers." + controller.lower() + "_controller"
+    )
+    class_ = getattr(module, controller + "Controller")
 
-    else:
-        # Handle case where no matching resource is found
-        logging.info("No resource matched: provided resource is: %s", resource)
-        response = {
-            "statusCode": 404,
-            "body": json.dumps({"message": "Resource not found!"}),
-        }
+    try:
+        response = class_(event, pid).execute()
+    except (ValueError, json.JSONDecodeError):
+        return _error(400, "Request body is missing or not valid JSON")
 
-    # Log the final response
-    logging.info("Response: %s", response)
-
+    logging.info("Responded %s pid=%s", response.get("statusCode"), pid)
     return response
